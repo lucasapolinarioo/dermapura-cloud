@@ -13,7 +13,8 @@ Case atribuído (Final RA 4-5): Case 3, DermaPura Cosméticos (Cosméticos e Hig
 Foco analítico principal: conformidade regulatória, validação de sistemas computadorizados (CSV) e governança em ambientes regulados.
 
 Link do repositório GitHub: https://github.com/lucasapolinarioo/dermapura-cloud
-Endereço público da aplicação (EC2): `http://[PREENCHER IP PÚBLICO EC2]`
+Endereço público da aplicação (EC2): `http://34.227.228.0`
+Instância EC2: `ec2-dermapura-01` (`i-0d7919ecb2ab9a7dc`, `t3.micro`, Ubuntu Server 24.04 LTS, `us-east-1`)
 
 ## Resumo da arquitetura implementada
 
