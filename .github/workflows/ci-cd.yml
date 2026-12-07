@@ -1,0 +1,115 @@
+name: CI/CD - DermaPura One-Page (AWS EC2)
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  ci:
+    name: CI - Validacao, Build Docker e Teste
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout do codigo
+        uses: actions/checkout@v4
+
+      - name: Validar arquivos obrigatorios
+        run: |
+          test -f index.html
+          test -f Dockerfile
+          test -f nginx.conf
+          test -f docker-entrypoint.sh
+          grep -q "DermaPura Cosméticos" index.html
+          grep -q "INSTANCE_LABEL" index.html
+
+      - name: Construir imagem Docker
+        run: docker build -t dermapura-onepage:ci .
+
+      - name: Subir container de teste
+        run: |
+          docker run -d --name dermapura-ci-test \
+            -p 8080:80 \
+            -e INSTANCE_LABEL="ci-smoke-01" \
+            dermapura-onepage:ci
+          sleep 2
+
+      - name: Testar resposta HTTP e rotulo da instancia
+        run: |
+          curl -fsS http://127.0.0.1:8080/health | grep -q "ok"
+          BODY="$(curl -fsS http://127.0.0.1:8080/)"
+          printf '%s' "$BODY" | grep -q "DermaPura Cosméticos"
+          printf '%s' "$BODY" | grep -q 'const INSTANCE_LABEL = "ci-smoke-01";'
+
+      - name: Remover container de teste
+        if: always()
+        run: docker rm -f dermapura-ci-test || true
+
+  cd:
+    name: CD - Deploy Docker na AWS EC2
+    needs: ci
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout do codigo
+        uses: actions/checkout@v4
+
+      - name: Validar secrets de deploy
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          if [ -z "$EC2_HOST" ] || [ -z "$EC2_USER" ] || [ -z "$EC2_SSH_KEY" ]; then
+            echo "Erro: configure os secrets EC2_HOST, EC2_USER e EC2_SSH_KEY no repositorio GitHub."
+            exit 1
+          fi
+
+      - name: Configurar chave SSH
+        env:
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/ec2_deploy_key
+          chmod 600 ~/.ssh/ec2_deploy_key
+
+      - name: Enviar arquivos para a instancia EC2
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          ssh -i ~/.ssh/ec2_deploy_key -o StrictHostKeyChecking=no "${EC2_USER}@${EC2_HOST}" \
+            "mkdir -p ~/dermapura-app"
+          scp -i ~/.ssh/ec2_deploy_key -o StrictHostKeyChecking=no \
+            index.html Dockerfile nginx.conf docker-entrypoint.sh .dockerignore \
+            "${EC2_USER}@${EC2_HOST}:~/dermapura-app/"
+
+      - name: Construir imagem e atualizar container na EC2
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+          INSTANCE_LABEL: ${{ vars.INSTANCE_LABEL || 'ec2-dermapura-01' }}
+        run: |
+          ssh -i ~/.ssh/ec2_deploy_key -o StrictHostKeyChecking=no "${EC2_USER}@${EC2_HOST}" \
+            "set -eu
+            cd ~/dermapura-app
+            docker build -t dermapura-onepage:latest .
+            docker rm -f dermapura-web || true
+            docker run -d --name dermapura-web \
+              --restart unless-stopped \
+              -p 80:80 \
+              -e INSTANCE_LABEL='${INSTANCE_LABEL}' \
+              dermapura-onepage:latest
+            sleep 2
+            curl -fsS http://127.0.0.1/health | grep -q 'ok'
+            curl -fsS http://127.0.0.1/ | grep -q 'DermaPura Cosméticos'"
+
+      - name: Remover chave SSH temporaria
+        if: always()
+        run: rm -f ~/.ssh/ec2_deploy_key
